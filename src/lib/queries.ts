@@ -1,0 +1,214 @@
+// ============================================================
+// SQL QUERIES FOR ALL 4 DASHBOARD MODULES
+// Source: PROD_DATA_WAREHOUSE.MARTS_HISTORY.SUBSCRIPTIONS
+// ============================================================
+
+// Shared CTE: get latest row per subscription, active members only
+const ACTIVE_MEMBERS_CTE = `
+WITH first_event AS (
+  SELECT
+    SUBSCRIPTION_ID,
+    DISCOUNT_AMOUNT,
+    PLAN_AMOUNT AS ORIGINAL_PLAN,
+    DISCOUNTED AS ORIG_DISCOUNTED,
+    (PLAN_AMOUNT + COALESCE(DISCOUNT_AMOUNT, 0)) AS FIRST_MONTH_PRICE,
+    ROW_NUMBER() OVER (PARTITION BY SUBSCRIPTION_ID ORDER BY DATE ASC) AS rn
+  FROM PROD_DATA_WAREHOUSE.MARTS_HISTORY.SUBSCRIPTIONS
+  WHERE IS_TEST = FALSE
+),
+first_only AS (
+  SELECT * FROM first_event WHERE rn = 1
+),
+latest AS (
+  SELECT *,
+    ROW_NUMBER() OVER (PARTITION BY SUBSCRIPTION_ID ORDER BY DATE DESC) AS rn
+  FROM PROD_DATA_WAREHOUSE.MARTS_HISTORY.SUBSCRIPTIONS
+  WHERE IS_TEST = FALSE
+),
+active AS (
+  SELECT
+    l.*,
+    f.FIRST_MONTH_PRICE,
+    f.ORIG_DISCOUNTED,
+    CASE
+      WHEN f.ORIG_DISCOUNTED = TRUE AND f.FIRST_MONTH_PRICE <= 10 THEN 'Deep Promo'
+      WHEN f.ORIG_DISCOUNTED = TRUE THEN 'Discounted'
+      ELSE 'Full Price'
+    END AS ORIG_TIER
+  FROM latest l
+  JOIN first_only f ON l.SUBSCRIPTION_ID = f.SUBSCRIPTION_ID
+  WHERE l.rn = 1 AND l.STATUS IN ('active', 'past_due')
+)`;
+
+// ============================================================
+// MODULE 1: MEMBER HEALTH / CHURN RISK
+// ============================================================
+export const CHURN_RISK_SUMMARY = `
+${ACTIVE_MEMBERS_CTE}
+SELECT
+  ORIG_TIER,
+  CASE
+    WHEN MEMBER_TENURE_MONTHS <= 6 THEN '0-6mo'
+    WHEN MEMBER_TENURE_MONTHS <= 12 THEN '7-12mo'
+    WHEN MEMBER_TENURE_MONTHS <= 24 THEN '13-24mo'
+    WHEN MEMBER_TENURE_MONTHS <= 36 THEN '25-36mo'
+    ELSE '37mo+'
+  END AS TENURE_BUCKET,
+  CASE
+    WHEN MEMBER_TENURE_MONTHS <= 12 THEN 'HIGH'
+    WHEN MEMBER_TENURE_MONTHS <= 24 THEN 'MEDIUM'
+    ELSE 'LOW'
+  END AS RISK_LEVEL,
+  COUNT(*) AS MEMBERS,
+  AVG(PLAN_AMOUNT) AS AVG_PLAN,
+  SUM(PLAN_AMOUNT) AS MONTHLY_REV,
+  AVG(MEMBER_TENURE_MONTHS) AS AVG_TENURE
+FROM active
+GROUP BY 1, 2, 3
+ORDER BY 1, MIN(MEMBER_TENURE_MONTHS)
+`;
+
+export const CHURN_RISK_BY_LOCATION = `
+${ACTIVE_MEMBERS_CTE}
+SELECT
+  START_LOCATION AS LOCATION,
+  CASE
+    WHEN MEMBER_TENURE_MONTHS <= 12 THEN 'HIGH'
+    WHEN MEMBER_TENURE_MONTHS <= 24 THEN 'MEDIUM'
+    ELSE 'LOW'
+  END AS RISK_LEVEL,
+  COUNT(*) AS MEMBERS,
+  SUM(PLAN_AMOUNT) AS MONTHLY_REV,
+  AVG(MEMBER_TENURE_MONTHS) AS AVG_TENURE
+FROM active
+GROUP BY 1, 2
+ORDER BY 3 DESC
+`;
+
+// ============================================================
+// MODULE 2: REVENUE FORECAST (current MRR by tenure for projection)
+// ============================================================
+export const REVENUE_BASE = `
+${ACTIVE_MEMBERS_CTE}
+SELECT
+  ORIG_TIER,
+  MEMBER_TENURE_MONTHS AS TENURE,
+  COUNT(*) AS MEMBERS,
+  SUM(PLAN_AMOUNT) AS MONTHLY_REV,
+  AVG(PLAN_AMOUNT) AS AVG_PLAN
+FROM active
+GROUP BY 1, 2
+ORDER BY 1, 2
+`;
+
+// ============================================================
+// MODULE 3: NON-PAYING / BROKEN ACCOUNTS
+// ============================================================
+export const NON_PAYING_MEMBERS = `
+${ACTIVE_MEMBERS_CTE}
+SELECT
+  SUBSCRIPTION_ID,
+  NAME,
+  EMAIL,
+  PHONE,
+  PRODUCT_NAME,
+  PLAN_AMOUNT,
+  START_LOCATION,
+  MEMBER_TENURE_MONTHS,
+  STATUS,
+  RECURRING_STATUS,
+  CC_STATUS,
+  CC_LAST_FOUR,
+  CC_EXP_DATE,
+  NEXT_BILL_DATE,
+  NEXT_BILL_AMOUNT,
+  PIP,
+  PIP_STATUS,
+  PAUSED,
+  PAUSE_END_DATE,
+  LAST_WASH_DATE,
+  CASE
+    WHEN STATUS = 'past_due' THEN 'Past Due'
+    WHEN PIP = TRUE THEN 'Payment Issue (PIP)'
+    WHEN RECURRING_STATUS = 'Pending Cancelation' THEN 'Pending Cancel'
+    WHEN PAUSED = TRUE AND PAUSE_END_DATE IS NULL THEN 'Paused Indefinitely'
+    WHEN CC_EXP_DATE < CURRENT_DATE() AND CC_EXP_DATE > '1971-01-01' THEN 'Expired Card'
+    WHEN PLAN_AMOUNT = 0 THEN 'Zero-Dollar Plan'
+    ELSE 'Other'
+  END AS ISSUE_TYPE
+FROM active
+WHERE
+  STATUS = 'past_due'
+  OR PIP = TRUE
+  OR RECURRING_STATUS = 'Pending Cancelation'
+  OR (PAUSED = TRUE AND PAUSE_END_DATE IS NULL)
+  OR (CC_EXP_DATE < CURRENT_DATE() AND CC_EXP_DATE > '1971-01-01')
+  OR PLAN_AMOUNT = 0
+ORDER BY
+  CASE
+    WHEN STATUS = 'past_due' THEN 1
+    WHEN PIP = TRUE THEN 2
+    WHEN PLAN_AMOUNT = 0 THEN 3
+    ELSE 4
+  END,
+  PLAN_AMOUNT DESC
+`;
+
+export const NON_PAYING_SUMMARY = `
+${ACTIVE_MEMBERS_CTE}
+SELECT
+  CASE
+    WHEN STATUS = 'past_due' THEN 'Past Due'
+    WHEN PIP = TRUE THEN 'Payment Issue (PIP)'
+    WHEN RECURRING_STATUS = 'Pending Cancelation' THEN 'Pending Cancel'
+    WHEN PAUSED = TRUE AND PAUSE_END_DATE IS NULL THEN 'Paused Indefinitely'
+    WHEN CC_EXP_DATE < CURRENT_DATE() AND CC_EXP_DATE > '1971-01-01' THEN 'Expired Card'
+    WHEN PLAN_AMOUNT = 0 THEN 'Zero-Dollar Plan'
+    ELSE 'Other'
+  END AS ISSUE_TYPE,
+  COUNT(*) AS MEMBERS,
+  SUM(PLAN_AMOUNT) AS MONTHLY_REV_AT_RISK
+FROM active
+WHERE
+  STATUS = 'past_due'
+  OR PIP = TRUE
+  OR RECURRING_STATUS = 'Pending Cancelation'
+  OR (PAUSED = TRUE AND PAUSE_END_DATE IS NULL)
+  OR (CC_EXP_DATE < CURRENT_DATE() AND CC_EXP_DATE > '1971-01-01')
+  OR PLAN_AMOUNT = 0
+GROUP BY 1
+ORDER BY 3 DESC
+`;
+
+// ============================================================
+// MODULE 4: NEW MEMBER LTV FORECAST
+// ============================================================
+export const NEW_MEMBER_LTV = `
+${ACTIVE_MEMBERS_CTE}
+SELECT
+  ORIG_TIER,
+  DATE_TRUNC('month', START_DATE) AS COHORT_MONTH,
+  COUNT(*) AS NEW_MEMBERS,
+  AVG(PLAN_AMOUNT) AS AVG_PLAN,
+  SUM(PLAN_AMOUNT) AS FIRST_MONTH_REV
+FROM active
+WHERE START_DATE >= DATEADD('month', -12, CURRENT_DATE())
+GROUP BY 1, 2
+ORDER BY 2 DESC, 1
+`;
+
+// ============================================================
+// OVERVIEW: High-level stats
+// ============================================================
+export const OVERVIEW_STATS = `
+${ACTIVE_MEMBERS_CTE}
+SELECT
+  COUNT(*) AS TOTAL_MEMBERS,
+  SUM(PLAN_AMOUNT) AS MONTHLY_REV,
+  AVG(PLAN_AMOUNT) AS AVG_PLAN,
+  AVG(MEMBER_TENURE_MONTHS) AS AVG_TENURE,
+  COUNT(CASE WHEN MEMBER_TENURE_MONTHS <= 12 THEN 1 END) AS HIGH_RISK_COUNT,
+  COUNT(CASE WHEN STATUS = 'past_due' OR PIP = TRUE THEN 1 END) AS NON_PAYING_COUNT,
+  SUM(CASE WHEN STATUS = 'past_due' OR PIP = TRUE THEN PLAN_AMOUNT ELSE 0 END) AS NON_PAYING_REV
+FROM active
+`;

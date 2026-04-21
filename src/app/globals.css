@@ -1,0 +1,66 @@
+@import "tailwindcss";
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;900&family=Open+Sans:wght@400;600&display=swap');
+
+:root {
+  /* Tsunami Design System — Digital Colors */
+  --color-white: #FFFFFF;
+  --color-yellow: #FFCA00;
+  --color-green: #98CD01;
+  --color-blue-pale: #CEE8F2;
+  --color-blue-light: #B2E6F3;
+  --color-blue-bright: #14C4ED;
+  --color-blue-mid: #007DEC;
+  --color-blue-navy: #073363;
+
+  /* Semantic */
+  --color-primary: var(--color-blue-navy);
+  --color-accent: var(--color-yellow);
+  --color-link: var(--color-blue-mid);
+  --color-bg: #F0F4F8;
+  --color-bg-alt: var(--color-blue-pale);
+  --color-card: var(--color-white);
+  --color-text: #1A2B3C;
+  --color-text-muted: #5A6B7C;
+
+  /* Status */
+  --color-risk-high: #EF4444;
+  --color-risk-medium: #F59E0B;
+  --color-risk-low: #22C55E;
+
+  /* Typography */
+  --font-heading: 'Montserrat', Arial, sans-serif;
+  --font-body: 'Open Sans', Arial, sans-serif;
+
+  /* Spacing */
+  --radius: 10px;
+}
+
+@theme inline {
+  --color-background: var(--color-bg);
+  --color-foreground: var(--color-text);
+  --color-navy: #073363;
+  --color-yellow: #FFCA00;
+  --color-blue-bright: #14C4ED;
+  --color-blue-mid: #007DEC;
+  --color-blue-pale: #CEE8F2;
+  --color-blue-light: #B2E6F3;
+  --color-risk-high: #EF4444;
+  --color-risk-medium: #F59E0B;
+  --color-risk-low: #22C55E;
+  --color-card: #FFFFFF;
+  --color-muted: #5A6B7C;
+  --font-heading: 'Montserrat', Arial, sans-serif;
+  --font-body: 'Open Sans', Arial, sans-serif;
+}
+
+body {
+  font-family: var(--font-body);
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-heading);
+  font-weight: 700;
+  color: var(--color-navy);
+}
